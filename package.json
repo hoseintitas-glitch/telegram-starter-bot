@@ -2,7 +2,7 @@
 {
   "name": "v2box-city",
   "version": "2.0.0",
-  "description": "V2BOX-CITY Telegram Service and Support Bot",
+  "description": "V2BOX-CITY Telegram Bot",
   "type": "module",
   "main": "index.js",
   "scripts": {
@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "grammy": "^1.30.0",
-    "better-sqlite3": "^11.8.1"
+    "mysql2": "^3.14.0"
   },
   "license": "MIT"
 }
