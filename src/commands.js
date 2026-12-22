@@ -1,513 +1,482 @@
+import { InlineKeyboard } from "grammy";
+import fs from "node:fs";
+import path from "node:path";
 
-import fs from "node:fs"
-import path from "node:path"
-import { InlineKeyboard } from "grammy"
+const DATA_DIR = path.join(process.cwd(), "data");
+const DATA_FILE = path.join(DATA_DIR, "dooma-store.json");
 
-const DATA_DIR = path.join(process.cwd(), "data")
-const DATA_FILE = path.join(DATA_DIR, "dooma-store.json")
+const MENU = {
+  services: "my_services",
+  request: "buy_request",
+  trial: "test_account",
+  wallet: "wallet",
+  referral: "referral",
+  guide: "training",
+  support: "support",
+};
 
-const ADMIN_ID = String(process.env.ADMIN_ID || "").trim()
-const CARD_NUMBER = String(process.env.DОOMA_CARD_NUMBER || "").trim()
-const CARD_HOLDER = String(process.env.DОOMA_CARD_HOLDER || "").trim()
-const SUPPORT_USERNAME = String(process.env.DОOMA_SUPPORT_USERNAME || "").trim()
+function emptyStore() {
+  return { users: [], requests: [], nextRequestId: 1 };
+}
 
 function loadStore() {
   try {
-    fs.mkdirSync(DATA_DIR, { recursive: true })
+    fs.mkdirSync(DATA_DIR, { recursive: true });
 
     if (!fs.existsSync(DATA_FILE)) {
-      const initial = {
-        nextProductId: 1,
-        nextOrderId: 1,
-        products: [],
-        orders: [],
-      }
-      fs.writeFileSync(DATA_FILE, JSON.stringify(initial, null, 2))
-      return initial
+      const initial = emptyStore();
+      saveStore(initial);
+      return initial;
     }
 
-    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"))
+    const parsed = JSON.parse(
+      fs.readFileSync(DATA_FILE, "utf8")
+    );
 
     return {
-      nextProductId: Number(parsed.nextProductId) || 1,
-      nextOrderId: Number(parsed.nextOrderId) || 1,
-      products: Array.isArray(parsed.products) ? parsed.products : [],
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-    }
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      requests: Array.isArray(parsed.requests) ? parsed.requests : [],
+      nextRequestId: Number(parsed.nextRequestId) || 1,
+    };
   } catch (error) {
-    console.error("[store] Could not read data file:", error)
-    return {
-      nextProductId: 1,
-      nextOrderId: 1,
-      products: [],
-      orders: [],
-    }
+    console.error("Store read error:", error);
+    return emptyStore();
   }
 }
 
-let store = loadStore()
+function saveStore(store) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
 
-function saveStore() {
-  fs.mkdirSync(DATA_DIR, { recursive: true })
-  const temp = `${DATA_FILE}.tmp`
-  fs.writeFileSync(temp, JSON.stringify(store, null, 2), { mode: 0o600 })
-  fs.renameSync(temp, DATA_FILE)
-}
+  const tempFile = `${DATA_FILE}.tmp`;
 
-function isAdmin(ctx) {
-  return Boolean(ADMIN_ID) && String(ctx.from?.id || "") === ADMIN_ID
-}
+  fs.writeFileSync(
+    tempFile,
+    JSON.stringify(store, null, 2),
+    "utf8"
+  );
 
-function money(value) {
-  return new Intl.NumberFormat("fa-IR").format(Number(value) || 0)
+  fs.renameSync(tempFile, DATA_FILE);
 }
 
 function mainKeyboard() {
   return new InlineKeyboard()
-    .text("🛍 خرید اشتراک", "shop").row()
-    .text("📦 سفارش‌های من", "myorders")
-    .text("🆘 پشتیبانی", "support")
+    .text("سرویس‌های من", MENU.services)
+    .text("خرید اشتراک", MENU.request).row()
+    .text("اکانت تست", MENU.trial)
+    .text("کیف پول + شارژ", MENU.wallet).row()
+    .text("زیرمجموعه‌گیری", MENU.referral)
+    .text("آموزش", MENU.guide).row()
+    .text("پشتیبانی", MENU.support);
 }
 
-function productKeyboard() {
-  const keyboard = new InlineKeyboard()
+function backKeyboard() {
+  return new InlineKeyboard()
+    .text("بازگشت به منوی اصلی", "home");
+}
 
-  for (const product of store.products.filter(p => p.active !== false)) {
-    const stock = Array.isArray(product.configs) ? product.configs.length : 0
+function adminKeyboard() {
+  return new InlineKeyboard()
+    .text("درخواست‌های جدید", "admin_pending").row()
+    .text("همه درخواست‌ها", "admin_all").row()
+    .text("آمار ربات", "admin_stats");
+}
 
-    if (stock > 0) {
-      keyboard.text(
-        `${product.name} | ${money(product.price)} تومان | موجودی ${stock}`,
-        `buy:${product.id}`,
-      ).row()
-    }
+function isAdmin(ctx) {
+  const adminId = String(process.env.ADMIN_ID || "").trim();
+
+  return (
+    adminId.length > 0 &&
+    String(ctx.from?.id || "") === adminId
+  );
+}
+
+function safeText(value, max = 700) {
+  return String(value ?? "").trim().slice(0, max);
+}
+
+function findUserRequests(store, userId) {
+  return store.requests.filter(
+    item => item.userId === String(userId)
+  );
+}
+
+function statusLabel(status) {
+  const labels = {
+    pending: "در انتظار بررسی",
+    in_progress: "در حال پیگیری",
+    completed: "پاسخ داده شد",
+    rejected: "بسته شده",
+  };
+
+  return labels[status] || "در انتظار بررسی";
+}
+
+async function sendHome(ctx) {
+  await ctx.reply(
+    "به ربات DOOMA خوش آمدید.\n\nیکی از بخش‌های زیر را انتخاب کنید:",
+    { reply_markup: mainKeyboard() }
+  );
+}
+async function sendRequestList(ctx, requests) {
+  if (!requests.length) {
+    await ctx.reply(
+      "هنوز درخواستی ثبت نکرده‌اید.",
+      { reply_markup: backKeyboard() }
+    );
+    return;
   }
 
-  keyboard.text("🔙 منوی اصلی", "home")
-  return keyboard
-}
+  const latest = requests.slice(-10).reverse();
 
-function productSummary(product) {
-  return [
-    product.name,
-    `حجم: ${product.volume || "-"}`,
-    `اعتبار: ${product.days || "-"} روز`,
-    `قیمت: ${money(product.price)} تومان`,
-    `موجودی: ${(product.configs || []).length}`,
-  ].join("\n")
+  for (const request of latest) {
+    await ctx.reply(
+      `درخواست شماره ${request.id}\n` +
+      `موضوع: ${request.subject}\n` +
+      `توضیحات: ${request.details || "ثبت نشده"}\n` +
+      `وضعیت: ${statusLabel(request.status)}\n` +
+      `تاریخ: ${new Date(request.createdAt).toLocaleString("fa-IR")}`,
+      { reply_markup: backKeyboard() }
+    );
+  }
 }
+async function notifyAdmins(ctx, request) {
+  const adminId = String(process.env.ADMIN_ID || "").trim();
 
-function parseAdminInput(text, expectedParts) {
-  const parts = String(text || "").split("|").map(part => part.trim())
-  if (parts.length !== expectedParts || parts.some(part => !part)) return null
-  return parts
+  if (!adminId) return;
+
+  const user = request.username
+    ? `@${request.username}`
+    : request.firstName;
+
+  try {
+    await ctx.api.sendMessage(
+      adminId,
+      `درخواست جدید DOOMA\n` +
+      `شماره: ${request.id}\n` +
+      `کاربر: ${user || "بدون نام"}\n` +
+      `شناسه کاربر: ${request.userId}\n` +
+      `موضوع: ${request.subject}\n` +
+      `توضیحات: ${request.details || "ندارد"}`
+    );
+  } catch (error) {
+    console.error("Admin notification failed:", error);
+  }
 }
 
 export function registerCommands(bot) {
+  const userSteps = new Map();
 
-  bot.command("start", async ctx => {
-    await ctx.reply(
-      `سلام ${ctx.from?.first_name || "دوست عزیز"} 🌿
+  bot.command("start", async (ctx) => {
+    const store = loadStore();
+    const userId = String(ctx.from.id);
 
-به فروشگاه DOOMA V2RAY خوش آمدی.
-
-برای مشاهده سرویس‌ها از دکمه زیر استفاده کن.`,
-      { reply_markup: mainKeyboard() },
-    )
-  })
-
-  bot.command("help", ctx => {
-    return ctx.reply(
-      "راهنما:\n/start شروع\n/shop مشاهده محصولات\n/myorders سفارش‌های من\n/cancel لغو\n\nبرای خرید، محصول را انتخاب کن و رسید پرداخت را به‌صورت عکس ارسال کن.",
-      { reply_markup: mainKeyboard() },
-    )
-  })
-
-  bot.command("shop", ctx => {
-    const products = store.products.filter(
-      p => p.active !== false && (p.configs || []).length > 0
-    )
-
-    if (!products.length) {
-      return ctx.reply("فعلاً محصولی موجود نیست.")
+    if (!store.users.includes(userId)) {
+      store.users.push(userId);
+      saveStore(store);
     }
 
-    return ctx.reply(
-      "محصول موردنظر را انتخاب کن:",
-      { reply_markup: productKeyboard() },
-    )
-  })
+    await sendHome(ctx);
+  });
 
-  bot.command("myorders", async ctx => {
-    const mine = store.orders
-      .filter(o => String(o.userId) === String(ctx.from.id))
-      .slice(-10)
-      .reverse()
+  bot.command("menu", sendHome);
 
-    if (!mine.length) {
-      return ctx.reply("هنوز سفارشی ثبت نکرده‌ای.")
-    }
-
-    const lines = mine.map(o =>
-      `#${o.id} | ${o.productName} | ${o.status}`
-    )
-
-    await ctx.reply(lines.join("\n"))
-  })
-
-  bot.command("cancel", ctx => {
-    return ctx.reply(
-      "فرایند فعلی لغو شد.",
-      { reply_markup: mainKeyboard() },
-    )
-  })
-
-  bot.command("admin", ctx => {
-    if (!isAdmin(ctx)) {
-      return ctx.reply("این بخش فقط برای مدیر فروشگاه است.")
-    }
-
-    const pending = store.orders.filter(o => o.status === "review").length
-    const inventory = store.products.reduce(
-      (sum, p) => sum + (p.configs || []).length,
-      0,
-    )
-
-    return ctx.reply(
-      `پنل مدیریت DOOMA
-
-تعداد محصولات: ${store.products.length}
-موجودی کل: ${inventory}
-رسیدهای در انتظار بررسی: ${pending}
-
-دستورات:
-
-/addproduct نام|حجم|روز اعتبار|قیمت تومان
-/addconfig شناسه محصول|متن اشتراک
-/products
-/orders`,
-    )
-  })
-
-  bot.command("addproduct", ctx => {
-    if (!isAdmin(ctx)) return ctx.reply("دسترسی مدیر لازم است.")
-
-    const parts = parseAdminInput(ctx.match, 4)
-
-    if (!parts) {
-      return ctx.reply(
-        "فرمت:\n/addproduct نام|حجم|روز اعتبار|قیمت تومان\n\nمثال:\n/addproduct پلن یک|30GB|30|150000"
-      )
-    }
-
-    const [name, volume, daysRaw, priceRaw] = parts
-    const days = Number(daysRaw)
-    const price = Number(priceRaw)
-
-    if (
-      !Number.isInteger(days) ||
-      days < 1 ||
-      !Number.isSafeInteger(price) ||
-      price < 1
-    ) {
-      return ctx.reply("روز اعتبار و قیمت باید عدد معتبر باشند.")
-    }
-
-    const product = {
-      id: store.nextProductId++,
-      name,
-      volume,
-      days,
-      price,
-      configs: [],
-      active: true,
-    }
-
-    store.products.push(product)
-    saveStore()
-
-    return ctx.reply(
-      `محصول ثبت شد.\nشناسه: ${product.id}\n${productSummary(product)}`
-    )
-  })
-
-  bot.command("addconfig", ctx => {
-    if (!isAdmin(ctx)) return ctx.reply("دسترسی مدیر لازم است.")
-
-    const raw = String(ctx.match || "")
-    const separator = raw.indexOf("|")
-
-    if (separator < 1) {
-      return ctx.reply(
-        "فرمت:\n/addconfig شناسه محصول|متن اشتراک"
-      )
-    }
-
-    const productId = Number(raw.slice(0, separator).trim())
-    const config = raw.slice(separator + 1).trim()
-
-    const product = store.products.find(p => p.id === productId)
-
-    if (!product || !config) {
-      return ctx.reply("شناسه محصول یا متن اشتراک معتبر نیست.")
-    }
-
-    product.configs ||= []
-    product.configs.push(config)
-    saveStore()
-
-    return ctx.reply(
-      `موجودی محصول ${product.name} به‌روزرسانی شد.\nموجودی: ${product.configs.length}`
-    )
-  })
-
-  bot.command("products", ctx => {
-    if (!isAdmin(ctx)) return ctx.reply("دسترسی مدیر لازم است.")
-
-    if (!store.products.length) {
-      return ctx.reply("محصولی ثبت نشده است.")
-    }
-
-    return ctx.reply(store.products.map(productSummary).join("\n\n"))
-  })
-
-  bot.command("orders", ctx => {
-    if (!isAdmin(ctx)) return ctx.reply("دسترسی مدیر لازم است.")
-
-    const pending = store.orders.filter(o => o.status === "review")
-
-    if (!pending.length) {
-      return ctx.reply("سفارشی در انتظار بررسی نیست.")
-    }
-
-    return ctx.reply(
-      pending.map(o =>
-        `#${o.id} | ${o.productName} | ${money(o.price)} تومان | کاربر ${o.userId}`
-      ).join("\n")
-    )
-  })
-
-  bot.callbackQuery("home", async ctx => {
-    await ctx.answerCallbackQuery()
-    await ctx.reply("منوی اصلی DOOMA", {
-      reply_markup: mainKeyboard(),
-    })
-  })
-
-  bot.callbackQuery("shop", async ctx => {
-    await ctx.answerCallbackQuery()
-
-    const products = store.products.filter(
-      p => p.active !== false && (p.configs || []).length > 0
-    )
-
-    if (!products.length) {
-      return ctx.reply("فعلاً محصولی موجود نیست.")
-    }
-
-    await ctx.reply("محصول موردنظر را انتخاب کن:", {
-      reply_markup: productKeyboard(),
-    })
-  })
-
-  bot.callbackQuery(/^buy:(\d+)$/, async ctx => {
-    await ctx.answerCallbackQuery()
-
-    const productId = Number(ctx.match[1])
-    const product = store.products.find(
-      p => p.id === productId && p.active !== false
-    )
-
-    if (!product || !(product.configs || []).length) {
-      return ctx.reply("این محصول موجود نیست.")
-    }
-
-    const order = {
-      id: store.nextOrderId++,
-      userId: ctx.from.id,
-      username: ctx.from.username || "",
-      productId: product.id,
-      productName: product.name,
-      price: product.price,
-      status: "awaiting_receipt",
-      createdAt: new Date().toISOString(),
-    }
-
-    store.orders.push(order)
-    saveStore()
-
-    const payment = CARD_NUMBER
-      ? `شماره کارت: ${CARD_NUMBER}\nبه نام: ${CARD_HOLDER || "ثبت نشده"}`
-      : "اطلاعات پرداخت هنوز تنظیم نشده است."
+  bot.command("cancel", async (ctx) => {
+    userSteps.delete(String(ctx.from.id));
 
     await ctx.reply(
-      `سفارش شماره #${order.id} ثبت شد.
-
-${productSummary(product)}
-
-${payment}
-
-پس از پرداخت، تصویر رسید را ارسال کن. سفارش باید توسط مدیر بررسی شود.`
-    )
-  })
-
-  bot.callbackQuery(/^approve:(\d+)$/, async ctx => {
-    if (!isAdmin(ctx)) {
-      return ctx.answerCallbackQuery({
-        text: "دسترسی مدیر لازم است.",
-        show_alert: true,
-      })
-    }
-
-    const order = store.orders.find(
-      o => o.id === Number(ctx.match[1])
-    )
-
-    if (!order || order.status !== "review") {
-      return ctx.answerCallbackQuery({
-        text: "سفارش در انتظار بررسی نیست.",
-        show_alert: true,
-      })
-    }
-
-    const product = store.products.find(p => p.id === order.productId)
-
-    if (!product || !(product.configs || []).length) {
-      return ctx.answerCallbackQuery({
-        text: "موجودی تمام شده است.",
-        show_alert: true,
-      })
-    }
-
-    const config = product.configs.shift()
-
-    order.status = "delivered"
-    order.deliveredAt = new Date().toISOString()
-
-    saveStore()
-
-    await ctx.api.sendMessage(
-      order.userId,
-      `سفارش #${order.id} تأیید شد.\n\nاطلاعات تحویل:\n${config}`
-    )
-
-    await ctx.answerCallbackQuery({ text: "سفارش تأیید شد." })
-
-    await ctx.editMessageReplyMarkup({
-      reply_markup: { inline_keyboard: [] },
-    }).catch(() => {})
-  })
-
-  bot.callbackQuery(/^reject:(\d+)$/, async ctx => {
-    if (!isAdmin(ctx)) {
-      return ctx.answerCallbackQuery({
-        text: "دسترسی مدیر لازم است.",
-        show_alert: true,
-      })
-    }
-
-    const order = store.orders.find(
-      o => o.id === Number(ctx.match[1])
-    )
-
-    if (!order || order.status !== "review") {
-      return ctx.answerCallbackQuery({
-        text: "سفارش در انتظار بررسی نیست.",
-        show_alert: true,
-      })
-    }
-
-    order.status = "rejected"
-    saveStore()
-
-    await ctx.api.sendMessage(
-      order.userId,
-      `رسید سفارش #${order.id} تأیید نشد. برای پیگیری با پشتیبانی تماس بگیر.`
-    )
-
-    await ctx.answerCallbackQuery({ text: "سفارش رد شد." })
-
-    await ctx.editMessageReplyMarkup({
-      reply_markup: { inline_keyboard: [] },
-    }).catch(() => {})
-  })
-
-  bot.callbackQuery("myorders", async ctx => {
-    await ctx.answerCallbackQuery()
-
-    const mine = store.orders
-      .filter(o => String(o.userId) === String(ctx.from.id))
-      .slice(-10)
-      .reverse()
-
-    if (!mine.length) {
-      return ctx.reply("هنوز سفارشی ثبت نکرده‌ای.")
-    }
-
-    await ctx.reply(
-      mine.map(o =>
-        `#${o.id} | ${o.productName} | ${o.status}`
-      ).join("\n")
-    )
-  })
-
-  bot.callbackQuery("support", async ctx => {
-    await ctx.answerCallbackQuery()
-
-    await ctx.reply(
-      SUPPORT_USERNAME
-        ? `پشتیبانی: ${SUPPORT_USERNAME}`
-        : "برای پشتیبانی با مدیر فروشگاه تماس بگیر."
-    )
-  })
-
-  bot.on("message:photo", async ctx => {
-    const order = store.orders.find(
-      o =>
-        String(o.userId) === String(ctx.from.id) &&
-        o.status === "awaiting_receipt"
-    )
-
-    if (!order) return
-
-    order.status = "review"
-    order.receiptFileId = ctx.message.photo.at(-1).file_id
-    order.receiptAt = new Date().toISOString()
-
-    saveStore()
-
-    if (!ADMIN_ID) {
-      return ctx.reply("شناسه مدیر در تنظیمات ثبت نشده است.")
-    }
-
-    const keyboard = new InlineKeyboard()
-      .text("✅ تأیید", `approve:${order.id}`)
-      .text("❌ رد", `reject:${order.id}`)
-
-    await ctx.api.sendPhoto(
-      Number(ADMIN_ID),
-      order.receiptFileId,
-      {
-        caption:
-          `رسید سفارش #${order.id}\n` +
-          `محصول: ${order.productName}\n` +
-          `مبلغ: ${money(order.price)} تومان\n` +
-          `کاربر: ${ctx.from.id}`,
-        reply_markup: keyboard,
-      }
-    )
-
-    await ctx.reply(
-      "رسید دریافت شد و برای بررسی مدیر ارسال شد."
-    )
-  })
-
-  bot.on("message:text", async ctx => {
-    if (ctx.message.text.startsWith("/")) return
-
-    await ctx.reply(
-      "برای شروع از منوی زیر استفاده کن.",
+      "عملیات لغو شد.",
       { reply_markup: mainKeyboard() }
-    )
-  })
+    );
+  });
+
+  bot.command("admin", async (ctx) => {
+    if (!isAdmin(ctx)) {
+      return ctx.reply("شما به پنل مدیریت دسترسی ندارید.");
+    }
+
+    const store = loadStore();
+
+    const pending = store.requests.filter(
+      r => r.status === "pending"
+    ).length;
+
+    await ctx.reply(
+      `پنل مدیریت DOOMA\n\n` +
+      `کاربران: ${store.users.length}\n` +
+      `کل درخواست‌ها: ${store.requests.length}\n` +
+      `درخواست‌های جدید: ${pending}\n\n` +
+      `دستور تغییر وضعیت:\n/status شناسه وضعیت\n\n` +
+      `وضعیت‌ها:\npending\nin_progress\ncompleted\nrejected`,
+      { reply_markup: adminKeyboard() }
+    );
+  });
+
+  bot.command("status", async (ctx) => {
+    if (!isAdmin(ctx)) {
+      return ctx.reply("دسترسی مجاز نیست.");
+    }
+
+    const parts = String(ctx.match || "").trim().split(/\s+/);
+    const id = Number(parts[0]);
+    const status = parts[1];
+
+    const allowed = [
+      "pending",
+      "in_progress",
+      "completed",
+      "rejected"
+    ];
+
+    if (!Number.isInteger(id) || !allowed.includes(status)) {
+      return ctx.reply(
+        "فرمت صحیح:\n/status شناسه وضعیت\nمثال:\n/status 12 in_progress"
+      );
+    }
+
+    const store = loadStore();
+
+    const request = store.requests.find(
+      r => r.id === id
+    );
+
+    if (!request) {
+      return ctx.reply("درخواستی با این شناسه پیدا نشد.");
+    }
+
+    request.status = status;
+    request.updatedAt = new Date().toISOString();
+
+    saveStore(store);
+
+    await ctx.reply(
+      `وضعیت درخواست ${id} تغییر کرد:\n${statusLabel(status)}`
+    );
+
+    try {
+      await ctx.api.sendMessage(
+        request.userId,
+        `وضعیت درخواست شماره ${id} به‌روزرسانی شد:\n${statusLabel(status)}`
+      );
+    } catch (error) {
+      console.error(error);
+    }
+  });
+
+  bot.callbackQuery("home", async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await sendHome(ctx);
+  });
+
+  bot.callbackQuery(MENU.services, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    await sendRequestList(
+      ctx,
+      findUserRequests(loadStore(), ctx.from.id)
+    );
+  });
+
+  bot.callbackQuery(MENU.request, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    userSteps.set(String(ctx.from.id), {
+      step: "subject"
+    });
+
+    await ctx.reply(
+      "موضوع درخواست را بنویسید.\n\nبرای لغو /cancel را بفرستید."
+    );
+  });  bot.callbackQuery(MENU.trial, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.reply(
+      "بخش حساب آزمایشی در حال حاضر فعال نیست.",
+      { reply_markup: backKeyboard() }
+    );
+  });
+
+  bot.callbackQuery(MENU.wallet, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.reply(
+      "کیف پول و پرداخت در این نسخه فعال نیست.\nبرای راهنمایی با مدیر مجاز و سرپرست خود هماهنگ کنید.",
+      { reply_markup: backKeyboard() }
+    );
+  });
+
+  bot.callbackQuery(MENU.referral, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    const me = await ctx.api.getMe();
+    const link = `https://t.me/${me.username}?start=${ctx.from.id}`;
+
+    await ctx.reply(
+      `لینک معرفی ربات شما:\n${link}\n\nاین لینک فقط برای معرفی است.`,
+      { reply_markup: backKeyboard() }
+    );
+  });
+
+  bot.callbackQuery(MENU.guide, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.reply(
+      "راهنمای ربات DOOMA:\n\n" +
+      "۱. از منوی اصلی بخش موردنظر را انتخاب کنید.\n" +
+      "۲. برای پیگیری، وارد سرویس‌های من شوید.\n" +
+      "۳. برای پیام جدید، ثبت درخواست را انتخاب کنید.\n" +
+      "۴. برای لغو عملیات /cancel را بفرستید.\n" +
+      "۵. پس از بررسی مدیر، وضعیت درخواست اعلام می‌شود.",
+      { reply_markup: backKeyboard() }
+    );
+  });
+
+  bot.callbackQuery(MENU.support, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    const username = safeText(
+      process.env.DOOMA_SUPPORT_USERNAME || "",
+      80
+    ).replace(/^@/, "");
+
+    await ctx.reply(
+      username
+        ? `پشتیبانی: @${username}`
+        : "برای ارتباط با پشتیبانی، گزینه ثبت درخواست را انتخاب کنید.",
+      { reply_markup: backKeyboard() }
+    );
+  });
+
+  bot.callbackQuery("admin_pending", async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    if (!isAdmin(ctx)) {
+      return ctx.reply("دسترسی مجاز نیست.");
+    }
+
+    const requests = loadStore().requests.filter(
+      r => r.status === "pending"
+    );
+
+    if (!requests.length) {
+      return ctx.reply("درخواست جدیدی وجود ندارد.");
+    }
+
+    for (const r of requests.slice(-20).reverse()) {
+      await ctx.reply(
+        `درخواست شماره ${r.id}\n` +
+        `موضوع: ${r.subject}\n` +
+        `کاربر: ${r.firstName || "-"}\n` +
+        `شناسه: ${r.userId}\n` +
+        `توضیحات: ${r.details || "-"}\n\n` +
+        `تغییر وضعیت:\n/status ${r.id} in_progress`
+      );
+    }
+  });
+
+  bot.callbackQuery("admin_all", async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    if (!isAdmin(ctx)) {
+      return ctx.reply("دسترسی مجاز نیست.");
+    }
+
+    const requests = loadStore().requests;
+
+    if (!requests.length) {
+      return ctx.reply("درخواستی ثبت نشده است.");
+    }
+
+    for (const r of requests.slice(-20).reverse()) {
+      await ctx.reply(
+        `#${r.id} | ${r.subject}\n` +
+        `کاربر: ${r.firstName || "-"}\n` +
+        `شناسه: ${r.userId}\n` +
+        `وضعیت: ${statusLabel(r.status)}`
+      );
+    }
+  });
+
+  bot.callbackQuery("admin_stats", async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    if (!isAdmin(ctx)) {
+      return ctx.reply("دسترسی مجاز نیست.");
+    }
+
+    const store = loadStore();
+
+    const pending = store.requests.filter(
+      r => r.status === "pending"
+    ).length;
+
+    const active = store.requests.filter(
+      r => r.status === "in_progress"
+    ).length;
+
+    const completed = store.requests.filter(
+      r => r.status === "completed"
+    ).length;
+
+    await ctx.reply(
+      `آمار DOOMA\n\n` +
+      `کاربران: ${store.users.length}\n` +
+      `کل درخواست‌ها: ${store.requests.length}\n` +
+      `در انتظار: ${pending}\n` +
+      `در حال پیگیری: ${active}\n` +
+      `پاسخ داده‌شده: ${completed}`
+    );
+  });
+
+  bot.on("message:text", async (ctx, next) => {
+    const userId = String(ctx.from.id);
+    const state = userSteps.get(userId);
+
+    if (!state) return next();
+
+    const value = safeText(ctx.message.text);
+
+    if (!value || value.startsWith("/")) {
+      return ctx.reply(
+        "لطفاً متن معتبر بفرستید یا /cancel را ارسال کنید."
+      );
+    }
+
+    if (state.step === "subject") {
+      state.subject = value;
+      state.step = "details";
+
+      userSteps.set(userId, state);
+
+      return ctx.reply(
+        "حالا توضیحات درخواست را بنویسید.\nاگر توضیحی ندارید، بنویسید: ندارم"
+      );
+    }
+
+    if (state.step === "details") {
+      const store = loadStore();
+
+      const request = {
+        id: store.nextRequestId++,
+        userId,
+        username: ctx.from.username || "",
+        firstName: ctx.from.first_name || "",
+        subject: state.subject,
+        details: value === "ندارم" ? "" : value,
+        status: "pending",
+        createdAt: new Date().toISOString()
+      };
+
+      store.requests.push(request);
+      saveStore(store);
+
+      userSteps.delete(userId);
+
+      await ctx.reply(
+        `درخواست شما ثبت شد.\nشماره: ${request.id}\nوضعیت: در انتظار بررسی`,
+        { reply_markup: mainKeyboard() }
+      );
+
+      await notifyAdmins(ctx, request);
+    }
+  });
 }
